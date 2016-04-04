@@ -24,5 +24,59 @@ https://www.getpostman.com/collections/bf1a387c72503ec19560
 
 [![Run in Postman](https://run.pstmn.io/button.svg)](https://app.getpostman.com/run-collection/bf1a387c72503ec19560)
 
+开发过程中，可修改 Postman 的 HTTP 请求地址到自己项目对应的线上地址。
+
 ## 准备
+
+### 知识
+
+本项目假设开发者已经了解以下基础知识，项目开展过程中这些知识不再讲解：
+
+* [NodeJS](https://nodejs.org/)
+* [Express](http://expressjs.com/)
+* [ES 2015](https://babeljs.io/docs/learn-es2015/)，本项目使用到包括但不限于箭头函数、字符串模板、Generator/Promise
+
+### 工具
+
+本项目使用到下列开发工具，读者可根据自身情况选择是否使用：
+
+* [SecureCRT](https://www.vandyke.com/products/securecrt/) - 用于连接到腾讯云服务器，Linux 环境可以直接使用 ssh
+* [SecureFX](https://www.vandyke.com/products/securefx/) - 用于同步开发环境代码到服务器上
+* [pm2](https://github.com/Unitech/pm2) - 一个 NodeJS 应用容器，支持应用自动重启和 Watch 模式
+
+### 云资源
+
+本项目使用到的云资源包括：
+
+1. 腾讯云 [CVM](http://www.qcloud.com/product/cvm.html) 1 台，配置 EIP
+2. 腾讯云 [COS](http://www.qcloud.com/product/cos.html) 服务，创建 bucket 1 个
+3. 腾讯云 [CMongo](http://www.qcloud.com/product/cmongo.html) 服务，需要提前[申请开通](http://manage.qcloud.com/dbexp/apply.php?product=mongodb)
+4. （可选）腾讯云[注册域名](https://domains.qcloud.com/)一个，用于指向提供的服务。
+
+## 开工
+
+### Step0. 配置 nginx 以及初始化 Node 源码，使线上可访问。
+
+此步骤可参照之前的 nginx 配置方式，本项目 Node 应用在 3000 端口运行。项目的启动代码如下：
+
+```js
+// server.js
+'use strict';
+
+const express = require("express");
+
+function start(port) {
+    const app = express();
+    
+    // tells the client the server can work.
+    app.get("/", (request, response) => {
+        response.write("It works!");
+        response.end();
+    });
+    app.listen(port || 3000);
+}
+
+start();
+
+```
 
