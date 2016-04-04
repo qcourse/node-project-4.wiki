@@ -55,7 +55,7 @@ https://www.getpostman.com/collections/bf1a387c72503ec19560
 
 ## 开工
 
-### Step0. 配置 nginx 以及初始化 Node 源码，使线上可访问。
+### Step0. 配置 nginx 以及初始化 Node 源码，使线上可访问
 
 此步骤可参照之前的 nginx 配置方式，本项目 Node 应用在 3000 端口运行。项目的启动代码如下：
 
@@ -80,3 +80,75 @@ start();
 
 ```
 
+使用 pm2 运行上面的应用。
+
+```bash
+pm2 start server.js
+```
+
+此时访问对应的线上地址，应该可以看到服务器输出了一句简单的 `"It works!"`。
+
+### Step1. 支持用户上传图片到云服务器
+
+用户上传图片的流程图如下。
+
+![image](https://cloud.githubusercontent.com/assets/1901286/14253948/2e5055ca-fac0-11e5-96a5-d9173ce81fd8.png)
+
+针对有文件上传的表单，表单的类型是 `multipart/form-data`。我们需要解析这种类型的表单。当前项目选用了 [multer](https://www.npmjs.com/package/multer) 来作为解析工具。
+
+首先，使用 NPM 安装 `multer`:
+
+```bash
+npm init
+npm install multer --save
+```
+
+紧接着，我们创建 `handle/upload.js` 来处理用户的上传请求：
+
+```js
+// handle/upload.js
+'use strict';
+
+const multer = require("multer");
+const printer = require("../lib/printer");
+
+function upload(request, response) {
+    // initial a print util
+    const print = printer(request, response);
+    
+    console.log("#0. Start processing upload...");
+    // use multer to handle the upload process
+    const processUpload = multer({ 
+        dest: "/data/uploads/project4.qcourse.net",
+        limits: {
+            fileSize: 3 * 1024 * 1024, // support max size at 3M
+        }
+    }).single('image');
+    processUpload(request, response, uploadToServer);
+    
+    function uploadToServer(uploadError) {
+        
+        if (uploadError) {
+            print({ uploadError });
+            return;
+        }
+        
+        // check if any file uploaded
+        const file = request.file;
+        if (!file) {
+            print({ msg: "file is required" });
+            return;
+        }
+        console.log("#1. File uploaded to server:");
+        console.log(JSON.stringify(file, null, 4));
+        
+        print({ file });
+    }
+```
+
+紧接着，在 `server.js` 添加对 `/upload` 的路由处理到 `handle/upload.js`
+
+```js
+// server.js
+app.use("/upload", require("./handle/upload"));
+```
