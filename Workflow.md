@@ -168,7 +168,7 @@ pm2 logs
 
 使用 Postman 提交报文，其中 image 字段包含图片，可以看到日志有如下输出：
 
-```bash
+```log
 #0. Start processing upload...
 #1. File uploaded to server:
 {
@@ -191,4 +191,425 @@ pm2 logs
 
 在上一步中，我们已经把文件存储到了本地临时目录，在这一步，我们将要把它上传到 COS 服务中。
 
-腾讯云提供了 COS 服务的 [Node SDK](http://www.qcloud.com/doc/product/227/Node.js%20SDK)
+![上传到 COS 流程图](https://cloud.githubusercontent.com/assets/1901286/14286734/ae1636b8-fb82-11e5-8f8b-112152853983.png)
+
+腾讯云提供了 COS 服务的 [Node SDK](http://www.qcloud.com/doc/product/227/Node.js%20SDK)，基于 SDK 提供的 `cos.upload()` 方法，我们封装好项目使用的版本。
+
+```js
+// lib/cos.js
+'use strict';
+
+const qcloud = require("qcloud_cos");
+const conf = qcloud.conf;
+const cos = qcloud.cos;
+
+const appId = "10028115";
+const secretId = "AKID3vtUR9S5SUFuM0uNW9T9gIpX3gDcZ4fA";
+const secretKey = "hH9mBkzjWDwSGcDfzLJPTScCJ7uIWaTl";
+
+conf.setAppInfo(appId, secretId, secretKey);
+
+/**
+ * @method upload()
+ * 
+ * 上传文件到 COS 服务
+ * 
+ * @param {string} filePath     要上传到 COS 的本地文件路径
+ * @param {string} bucketName   指定上传到 COS 的目标 bucket
+ * @param {string} destPath     指定上传到 Bucket 下的指定路径
+ * @param {string} bizAttr      文件的额外信息
+ * @param {Function(result)} callback  上传完成的回掉
+ */
+exports.upload = function(filePath, bucketName, dstPath, bizAttr, callback) {
+    cos.upload(filePath, bucketName, dstPath, bizAttr, callback);
+};
+```
+
+> 注意：要使用腾讯云 SDK，您需要获取应用的 `appId`、`secretId`、`secrectKey`，这些信息可以在腾讯云 COS 的[控制台](https://console.qcloud.com/cos/bucket)上点击「获取 API 密钥」按钮获取。
+
+此时，COS 的上传方法准备完成，我们修改 Step1 中的上传流程，在文件保存到本地后，把本地文件上传到 COS 服务中。
+
+```js
+// handle/upload.js
+const cos = require('../lib/cos');
+function uploadToServer(uploadError) {
+    // ...
+    // 此时文件已经上传到服务器本地，并且文件信息保存在 file 中
+    console.log("#1. File uploaded to server:");
+    console.log(JSON.stringify(file, null, 4));
+    
+    uploadToCos(file);
+}
+
+function uploadToCos(file) {
+    // upload file to cos
+    const uploadPath = `/uploads/${file.filename}${path.extname(file.originalname)}`;
+    cos.upload(file.path, 'image', uploadPath, file.filename, (cosResult) => {
+        
+        console.log("#2. File uploaded to cos:");
+        console.log(JSON.stringify(cosResult, null, 4));
+        
+        // upload to cos error
+        if (cosResult.code) {
+            print({ cosError: cosResult });
+            return;
+        }
+        
+        // clean up local store
+        fs.unlink(file.path);
+        
+        print({ file, cosResult });
+    });
+}
+```
+
+此时使用 Postman 上传文件，可以看到日志（`pm2 logs`）输出如下。
+
+```log
+#2. File uploaded to cos:
+{
+    "httpcode": 200,
+    "code": 0,
+    "message": "成功",
+    "data": {
+        "access_url": "http://image-10028115.file.myqcloud.com/uploads/0070468356c9dad63945ae5eca5e6914.png",
+        "resource_path": "/uploads/0070468356c9dad63945ae5eca5e6914.png",
+        "source_url": "http://image-10028115.cos.myqcloud.com/uploads/0070468356c9dad63945ae5eca5e6914.png",
+        "url": "http://web.file.myqcloud.com/files/v1/uploads/0070468356c9dad63945ae5eca5e6914.png"
+    }
+}
+```
+
+可以看到，输出的 `cosResult` 包含了文件在 COS 服务器的相关信息，该信息将在下一步进一步使用。
+
+同时，在文件上传到 COS 服务之后，上面的代码也把本地的文件删除，避免不必要的存储。
+
+### Step3. 把文件访问信息存储到 MongoDB 中
+
+到现在，我们已经可以成功让用户把文件上传到 COS 服务中，紧接着，我们需要把这部分访问信息存储到 MongoDB 上，方便后续为图片添加元数据，并且支持列表、搜索等功能。
+
+腾讯云提供的 MongoDB 服务目前需要申请使用，如果读者还没有体验资格，可以[点击这里](http://manage.qcloud.com/dbexp/apply.php?product=mongodb)申请一下。
+
+申请审批之后，打开 MongoDB 控制台，会发现已经拥有一个默认集群。选中集群，点击上面的「修改密码」按钮，设置一下 MongoDB 的访问密码。
+
+![修改集群密码](https://cloud.githubusercontent.com/assets/1901286/14287118/2e20ce62-fb84-11e5-92c5-1001ce06ec28.png)
+
+可以使用官方的 [mongodb](https://www.npmjs.com/package/mongodb) 来访问腾讯云的 MongoDB 集群，下面我们来封装一下 MongoDB 的连接方法。
+
+```js
+// mongo.js
+'use strict';
+
+const MongoClient = require('mongodb').MongoClient;
+
+const user = 'rwuser';
+const password = 'qcourseCase3';
+const endpoint = "10.66.125.158:27017";
+
+const url = `mongodb://${user}:${password}@${endpoint}/?authMechanism=MONGODB-CR`;
+
+/**
+ * 连接到 mongodb
+ * 
+*/
+function connect(callback) {
+    return MongoClient.connect(url, callback);
+}
+
+exports.connect = connect;
+```
+
+其中，腾讯云 MongoDB 集群的用户名固定为 `rwuser`，密码就是刚才设置的密码，`endpoint` 可以在控制台的集群信息中得到。
+
+下面，我们将使用这里的 `connect()` 方法连接到 MongoDB 集群，并且插入上一步收集到的文件信息。继续修改上传过程代码。
+
+```js
+// handle/upload.js
+function uploadToCos(file) {
+    // upload file to cos
+    
+    cos.upload(..., (cosResult) => {
+        // ...
+        // 到目前文件已经上传到 COS，并且取得访问信息，下一步将其规范化，保存到 MongoDB 中
+        
+        // prepare file info, insert to mongodb later
+        const fileInfo = {
+            name: file.originalname,
+            size: file.size,
+            mime: file.mimetype,
+            url: cosResult.data.access_url,
+            cos: cosResult.data, // save all cos context
+            meta: {}
+        };
+        
+        saveToMongo(fileInfo);
+    });
+}
+
+function saveToMongo(fileInfo) {
+    // connect to mongodb
+    mongo.connect((mongoError, db) => {
+        if (mongoError) {
+            print({ mongoError });
+            db.close();
+            return;
+        }
+        
+        // insert fileInfo to the `image` connection 
+        const collection = db.collection("images");
+        collection.insertOne(fileInfo, (insertError, insertResult) => {
+            if (insertError) {
+                print({ insertError });
+                db.close();
+                return;
+            }
+            console.log("#3. Saved to mongodb:");
+            console.log(JSON.stringify({ insertResult, fileInfo }, null, 4));
+            
+            print({ fileInfo });
+            db.close();
+        });
+    });
+}
+```
+
+这时候，用户上传图片之后，可以看到日志里输出：
+
+```logs
+ #3. Saved to mongodb:
+{
+    "insertResult": {
+        "ok": 1,
+        "n": 1,
+        "lastOp": "6270093661598384129",
+        "electionId": "56fbd4fbfc071c79d8a9797e"
+    },
+    "fileInfo": {
+        "name": "qq.png",
+        "size": 59482,
+        "mime": "image/png",
+        "url": "http://image-10028115.file.myqcloud.com/uploads/0070468356c9dad63945ae5eca5e6914.png",
+        "cos": {
+            "access_url": "http://image-10028115.file.myqcloud.com/uploads/0070468356c9dad63945ae5eca5e6914.png",
+            "resource_path": "/uploads/0070468356c9dad63945ae5eca5e6914.png",
+            "source_url": "http://image-10028115.cos.myqcloud.com/uploads/0070468356c9dad63945ae5eca5e6914.png",
+            "url": "http://web.file.myqcloud.com/files/v1/uploads/0070468356c9dad63945ae5eca5e6914.png"
+        },
+        "meta": {},
+        "_id": "5703d8f7571756c73e7bca33"
+    }
+}
+```
+
+可以看到，数据已经成功插入到 MongoDB 中。
+
+在使用 MongoDB 的时候，都是先连接得到 `db` 实例，然后再打开目标 `collection`，对 `collection` 进行操作。比如这里使用的是 `collection.insertOne()` 来插入数据。MongoDB 可以直接操作对象文档，非常适合用于元数据的存储。
+
+关于 MongoDB 的使用方法，建议参考[官方 API 文档](https://docs.mongodb.org/manual)。
+
+## Step4. 列出所有上传的文件记录
+
+现在用户每上传一张图片，就会上传到 COS 服务器并且在 MongoDB 以文档的形式保存起来。接下来，我们做一个接口，列出所有用户上传的文件。
+
+首先，在 `server.js` 添加一个路由处理。
+
+```js
+// server.js
+app.use("/list", require("./handle/list"));
+```
+
+紧接着，我们创建 `handle/list.js` 来处理这个路由。
+
+```js
+// handle/list.js
+'use strict';
+
+const async = require("co");
+const printer = require("../lib/printer");
+const mongo = require("../lib/mongo");
+
+const list = (request, response) => async (function * () {
+    const print = printer(request, response);
+    const params = request.query;
+    
+    let db;
+    
+    try {
+        db = yield mongo.connect();
+    } catch (mongoError) {
+        print(mongoError);
+        return;
+    }
+    
+    try {
+        const imageCollection = db.collection("images");
+        let query = imageCollection.find();
+        const list = yield query.toArray();
+        print({ list });
+    } catch (error) {
+        console.log(error);
+        print({ error });
+    } finally {
+        db.close();
+    }
+});
+
+module.exports = list;
+```
+
+上述代码使用 `db.collection("images").find()` 方法得到了图片文档集合的游标，然后再调用 `toArray()` 方法将文档列出到数组。使用 Postman 执行 `/list` 请求后，可以收到如下响应。
+
+```json
+{
+  "list": [
+    {
+      "_id": "5702287c425194b13df1cacf",
+      "name": "qq.png",
+      "size": 59482,
+      "mime": "image/png",
+      "url": "http://image-10028115.file.myqcloud.com/uploads/1ec90386994e371b1f51809be59324a9.png",
+      "cos": {
+        "access_url": "http://image-10028115.file.myqcloud.com/uploads/1ec90386994e371b1f51809be59324a9.png",
+        "resource_path": "/uploads/1ec90386994e371b1f51809be59324a9.png",
+        "source_url": "http://image-10028115.cos.myqcloud.com/uploads/1ec90386994e371b1f51809be59324a9.png",
+        "url": "http://web.file.myqcloud.com/files/v1/uploads/1ec90386994e371b1f51809be59324a9.png"
+      },
+      "meta": {}
+    }
+  ]
+}
+```
+
+> 注意到上述代码使用了 ES2015 Generator + Promise 来处理异步代码，会比写 callback 的形式优雅很多。简单介绍就是 ES2015 的 Generator 可以使函数执行到特定的位置「暂停」（ `yield` 关键字上），等到合适的时候再「重启」（`generator.next()`）。
+> 
+> 利用这个特性，可以编写一个 Runtime，让代码在 `yield` 一个 `Promise` 的时候暂停，又在 `Promise` `onfulfill` 的时候继续。这样代码看起来就像是执行到一半的时候在「等待」一个数据或者响应。在这个项目中，选用了 [co](https://www.npmjs.com/package/co) 作为 Generator Promise Runtime。
+>
+> Node 4.x 的版本已经支持 Generator，所以在 Node 环境下，可以大胆使用这些新特性。
+>
+> 更多资料，可以参考[这篇文章](https://davidwalsh.name/async-generators)。
+
+## Step5. 支持图片元数据更新
+
+当客户端可以列出图片数据的时候，就可以根据图片记录的 ID 来更新元数据。同样是通过 MongoDB 进行操作。
+
+我们客户端通过 POST JSON 的形式提交要修改的图片 ID 以及元数据，如：
+
+```json
+{
+    "id": "5702287c425194b13df1cacf",
+    "meta": {
+        "author": "techird",
+        "labels": [
+            "qq",
+            "icon"
+        ],
+        "alt": "QQ Icon"
+    }
+}
+```
+
+那么 Express 接收到这个数据的时候，是不知道怎么去解析的。这时候我们需要添加 `body-parser`，来解析 JSON 类型的 Request Body。
+
+```bash
+npm install body-parser --save
+```
+
+修改 `server.js`，为其添加 `body-parser` 中间件。
+
+```js
+// server.js
+const bodyParser = require("body-parser");
+
+// 注意放在所有路由前面
+app.use(bodyParser.json());
+```
+
+可以解析 JSON 类型的报文了，我们添加一个路由来处理元数据的更改。
+
+```js
+// server.js
+app.use("/meta", require("./handle/meta"));
+```
+
+然后，创建 `handle/meta.js` 来处理该请求。
+
+```js
+// handle/meta.js
+'use strict';
+
+const async = require("co");
+const printer = require("../lib/printer");
+const mongo = require("../lib/mongo");
+const ObjectId = require("mongodb").ObjectId;
+
+/**
+ * 更新/添加元数据
+ */
+const meta = (request, response) => async (function * () {
+    const print = printer(request, response);
+    const body = request.body;
+    const id = body.id;
+    const meta = body.meta;
+    
+    // parameter checks
+    if (!id) {
+        print({ error: "Specific `id` to tell the server which image meta to update" });
+        return;
+    }
+    if (!meta) {
+        print({ error: "No meta specific" });
+        return;
+    }
+    
+    // connect to mongo db
+    let db;
+    try {
+        db = yield mongo.connect();
+    } catch (mongoError) {
+        print({ mongoError });
+        return;
+    }
+    
+    // find and update
+    try {
+        const collection = db.collection("images");
+        
+        const query = { _id: ObjectId(id) };
+        const update = { $set: { meta } };
+        const result = yield collection.findOneAndUpdate(query, update);
+        
+        print({ result });
+        
+    } catch (error) {
+        print({ error });
+    } finally {
+        db.close();
+    }
+});
+
+module.exports = meta;
+```
+
+这里核心的代码只有几行：
+
+```js
+const collection = db.collection("images");
+
+const query = { _id: ObjectId(id) };
+const update = { $set: { meta } };
+const result = yield collection.findOneAndUpdate(query, update);
+```
+
+首先，创建一个用于定位要更新的文档的查询，然后定义更新的内容。使用 `collection.findOneAndUpdate()` 方法即可完成更新操作。需要注意的是，针对自动生成的 `_id` 字段，需要使用 `ObjectId` 来构造查询条件。
+
+## Step6. 添加分页支持和搜索到列表上
+
+如果用户上传的文件很多，那么列出全部数据将会耗费大量的时间和资源。这种情况下，我们一般会提供分页接口来支持数据分页。
+
+分页接口设计里面，一般包含 `pageIndex` 表示请求的页面以及 `pageSize` 表示请求每页的数据量。在本例，我们直接使用用户从 `QueryString` 传过来的这两个参数。其中 `pageIndex` 从 0 开始索引。
+
+分页系统的设计里面，还要求返回给客户端总记录数，这个数据将用户客户端计算最大页码。
+
+## Step7. 添加搜索历史记录
+
+## Step8. 支持文件及元数据删除
