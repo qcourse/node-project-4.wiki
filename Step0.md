@@ -24,8 +24,9 @@ function start(port) {
 }
 
 start();
-
 ```
+
+> 本项目每个文件开头都有个 `'use strict'` 语句，其作用可以参考 [Strict Mode - MDN](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Strict_mode)
 
 下面，我们使用 PM2 来运行上面的应用。先使用 `npm` 安装一下 `pm2`：
 
