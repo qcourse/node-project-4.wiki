@@ -3,7 +3,7 @@ Step3. 把文件访问信息存储到 MongoDB 中
 
 *上一步：[Step2. 把上传的图片存储到腾讯云 COS 服务中](https://github.com/qcourse/node-project-4/wiki/Step2)*
 
-> 本步骤完整源码在 [workflow/step-3](https://github.com/qcourse/node-project-4/tree/workflow/step-3 分支上，提交记录为 [`a851124`](https://github.com/qcourse/node-project-4/commit/a851124341f62d1abec90621a34280e79f2938b7)
+> 本步骤完整源码在 [workflow/step-3](https://github.com/qcourse/node-project-4/tree/workflow/step-3) 分支上，提交记录为 [`a851124`](https://github.com/qcourse/node-project-4/commit/a851124341f62d1abec90621a34280e79f2938b7)
 
 到现在，我们已经可以成功让用户把文件上传到 COS 服务中，紧接着，我们需要把这部分访问信息存储到 MongoDB 上，方便后续为图片添加元数据，并且支持列表、搜索等功能。
 
