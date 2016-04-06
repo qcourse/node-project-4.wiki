@@ -524,7 +524,7 @@ const bodyParser = require("body-parser");
 app.use(bodyParser.json());
 ```
 
-可以解析 JSON 类型的报文了，我们添加一个路由来处理元数据的更改。
+现在，Express 可以解析 JSON 类型的报文了，我们添加一个路由来处理元数据的更改。
 
 ```js
 // server.js
@@ -604,12 +604,240 @@ const result = yield collection.findOneAndUpdate(query, update);
 
 ## Step6. 添加分页支持和搜索到列表上
 
-如果用户上传的文件很多，那么列出全部数据将会耗费大量的时间和资源。这种情况下，我们一般会提供分页接口来支持数据分页。
+如果用户上传的文件很多，那么列出全部数据将会耗费大量的时间和资源。这种情况下，我们一般会提供分页接口来支持数据分页。同时，客户端已经具有为图片添加元数据（作者、标签、Alt文本）的能力，所以客户端也希望可以通过搜索来列出相关的图片。
 
 分页接口设计里面，一般包含 `pageIndex` 表示请求的页面以及 `pageSize` 表示请求每页的数据量。在本例，我们直接使用用户从 `QueryString` 传过来的这两个参数。其中 `pageIndex` 从 0 开始索引。
 
-分页系统的设计里面，还要求返回给客户端总记录数，这个数据将用户客户端计算最大页码。
+分页接口的设计里面，还要求返回给客户端总记录数，这个数据将用户客户端计算最大页码。下面，我们修改 `handle/list.js` 的代码，添加分页支持。
+
+```js
+// handle/list.js
+
+const params = request.query;
+
+// ...connected to db
+const imageCollection = db.collection("images");
+const total = yield imageCollection.count();
+
+let query = imageCollection.find();
+
+// add paging support
+let pageIndex = +params.pageIndex || 0;
+let pageSize = +params.pageSize || 10;
+query = query.skip(start).limit(pageSize);
+
+const list = yield query.toArray();
+    
+print({
+    total,
+    list, 
+    paging: { pageIndex, pageSize } 
+});
+```
+
+这里关键代码是 `query = query.skip(start).limit(pageSize)`，这里的意思是跳过游标的 `start` 条记录，尝试取 `pageSize` 条记录。
+
+同时，在输出分页列表的同时，也计算了集合里面的总记录数（使用 `.count()` 方法）并输出。
+
+现在，用户可以在 URL 上指定 `pageIndex` 和 `pageSize` 进行分页了。在这个基础上，我们添加搜索功能。
+
+那么，搜索应该是在分页之前还是之后呢？思考过后，发现只能在分页之前进行。否则，不能保证分页是基于搜索之后的结果的。
+
+同时，我们统计记录总数的时候，也需要根据搜索的条件进行统计，否则就会出现「这个关键字明明有 100 条记录，怎么到了第 2 页就没数据了」这样的情形。
+
+```js
+// handle/list.js
+
+// ...connected to db
+const imageCollection = db.collection("images");
+
+let criteria = {};
+
+// build search criteria
+const keyword = params.search;
+if (keyword) {
+    const search = new RegExp(keyword);
+    console.log("search: " + keyword);
+    criteria.$or = ['name', 'meta.author', 'meta.labels', 'meta.alt'].map(field => ({ [field]: search }));
+}
+
+const total = yield imageCollection.count(criteria);
+let query = imageCollection.find(criteria);
+```
+
+进行搜索的时候，我们会创建 [MongoDB Query](https://docs.mongodb.org/manual/tutorial/query-documents/)（代码中的 `criteria`），然后传入 `find()` 方法中。
+
+上面构造了一个「或」类型的搜索，就是希望在指定的字段上匹配到了关键字，都认为记录匹配。
+
+现在，可以试试用 Postman 测试，搜索一下作者、标签或者 Alt 文本。
 
 ## Step7. 添加搜索历史记录
 
+保存搜索记录，我们可以使用另一个 MongoDB Collection。在确定请求有关键字的时候，我们去更新关键字 Collection。
+
+```js
+// handle/list.js
+
+// use the keywords collection
+const keywordCollection = db.collection('keywords');
+
+if (keyword) {
+    const search = new RegExp(keyword);
+    criteria.$or = ['name', 'meta.author', 'meta.labels', 'meta.alt'].map(field => ({ [field]: search }));
+    
+    // add to search history
+    const history = keywordCollection.find({ keyword });
+    const found = yield history.next();
+    
+    // update count or insert 
+    if (found) {
+        const count = found.count + 1;
+        keywordCollection.findOneAndUpdate({ keyword }, { $set: { keyword, count, last: new Date() } });
+    } else {
+        yield keywordCollection.insert({ keyword, count: 1, last: new Date() });
+    }
+}
+```
+
+更新 `keywords` `Collection` 的时候，我们会先查询数据库里是否有关于这个关键字的记录，如果有，我们把访问次数加一，否则，插入访问记录。
+
+现在，`kewords` `Collection` 已经有我们关键字的记录了，我们添加一个新的路由来支持用户读取。
+
+```js
+// server.js
+app.use("/keyword", require("./handle/keyword");
+```
+
+创建 `handle/keyword.js` 来实现它：
+
+```js
+// handle/keyword.js
+'use strict';
+
+const async = require("co");
+const printer = require("../lib/printer");
+const mongo = require("../lib/mongo");
+
+const searchhistory = (request, response) => async (function * () {
+    const print = printer(request, response);
+    const params = request.query;
+    
+    let db;
+    
+    try {
+        db = yield mongo.connect();
+    } catch (mongoError) {
+        print(mongoError);
+        return;
+    }
+    
+    try {
+        const searchHistory = db.collection('keywords');
+        const history = yield searchHistory.find().toArray();
+        print({ history });
+    
+        db.close();
+    } catch (error) {
+        console.error(error);
+        console.log(error.stack);
+        print({ error });
+    } finally {
+        db.close();
+    }
+});
+
+module.exports = searchhistory;
+```
+
+代码很简单，在此不再赘述。
+
+> `keyword` 记录使用了一个 `count` 字段来记录搜索的次数，这个是一个很简单又很常用的统计手段。
+
 ## Step8. 支持文件及元数据删除
+
+如果用户不慎上传了一些不和谐的照片，希望删除，那么我们应该怎么处理。
+
+* 照片在 MongoDB 中有记录，这条记录需要删除
+* 照片保存在 COS 服务中，应该删除
+* 照片在 COS 中的位置保存在 MongoDB 中，所以需要先读取出来
+
+```js
+// handle/delete.js
+'use strict';
+
+const async = require("co");
+const printer = require("../lib/printer");
+const mongo = require("../lib/mongo");
+const cos = require("../lib/cos");
+const ObjectId = require("mongodb").ObjectId;
+
+/**
+ * 删除图片及其元数据
+ */
+const handleDelete = (request, response) => async (function * () {
+    const print = printer(request, response);
+    const body = request.body;
+    const id = body.id;
+    
+    console.log(body);
+    
+    // parameter checks
+    if (!id) {
+        print({ error: "Specific `id` to tell the server which image to delete" });
+        return;
+    }
+    
+    // connect to mongo db
+    let db;
+    try {
+        db = yield mongo.connect();
+    } catch (mongoError) {
+        print({ mongoError });
+        return;
+    }
+    
+    // find and delete
+    try {
+        const collection = db.collection("images");
+        
+        const query = { _id: ObjectId(id) };
+        const found = yield collection.find(query).next();
+        
+        if (found) {
+            const path = found.cos.resource_path;
+            const cosDeleteResult = yield cos.delete('image', path);
+            
+            const mongoDeleteResult = yield collection.deleteOne(query);
+            
+            print({ cosDeleteResult, mongoDeleteResult }); 
+        } else {
+            print({ message: `image not found with id "${id}"` });   
+        }
+        
+    } catch (error) {
+        console.log(error);
+        console.log(error.stack);
+        print({ error });
+    } finally {
+        db.close();
+    }
+});
+
+module.exports = handleDelete;
+```
+
+上述代码中，用户传入要删除图片的 ID，在 MongoDB 中查出记录对应点 COS 访问信息，通过该访问信息删除在 COS 中的存储。然后再删除在 MongoDB 中的记录。
+
+> 在实际的产品中，可能会采取不真实删除的形式，往往把记录移动到其它表或者打标记的形式。这里作为示例，为的是演示 COS 和 MongoDB 的删除如何进行。
+
+# 总结
+
+到目前为止，一个较为完整的图片图床应用的 Node 服务端就搭建完毕了。大家看看从这个案例都学习到了哪些知识。
+
+* 腾讯云 COS 服务的管理及其 SDK 的使用，包括上传和删除
+* 腾讯云 MongoDB 服务的申请、密码管理；MongoDB 的连接以及 CRUD 操作
+* 使用 `multer` 处理文件上传
+* 使用 `body-parser` 解析 JSON 类型的报文
+* 使用 `co` 来处理异步代码
+* 使用 `pm2` 来搭建开发和生产环境
+* 一般的分页业务处理方法
